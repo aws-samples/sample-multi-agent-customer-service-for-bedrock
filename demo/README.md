@@ -24,6 +24,10 @@ handler** captures the full nested timeline of each turn.
 - **Cost / ROI framing** at the top: 12,000 interactions/month at GBP 8.50 each,
   with the 40-60% automation savings target.
 - **Sample account numbers** you can use live in the demo.
+- **Signed in as** (sidebar): a simulated sign-in. It sets the conversation's
+  account; the account tools refuse every other account, and refuse all account
+  access while it is **Not signed in** (the default). Changing it starts a new
+  conversation.
 
 ---
 
@@ -102,20 +106,24 @@ The shared mock datastore is seeded with three fixed accounts:
 | `ACC-100456` | James Okafor | Standard Variable | GBP 0.00, on a payment plan |
 | `ACC-100789` | Priya Patel | EV Smart | GBP 318.20 arrears, ARREARS, vulnerable |
 
-Example prompts (and the expected routing):
+Sign in as the account you ask about (**Signed in as**, in the sidebar). Example
+prompts (and the expected routing):
 
-- **Billing:** "What's the balance on `ACC-100123`?" -> **Billing Agent**
-  (`check_balance`).
-- **Scheduling:** "Book a meter reading for `ACC-100456` in LS6 2AB next week." ->
-  **Scheduling Agent** (`check_availability` then `book_appointment`).
-- **Escalation:** "I have no water at `ACC-100789` and want to make a complaint." ->
+- **Billing** (signed in as `ACC-100123`): "What's the balance on `ACC-100123`?"
+  -> **Billing Agent** (`check_balance`).
+- **Scheduling** (as `ACC-100456`): "Book a meter reading for `ACC-100456` in LS6
+  2AB next week." -> **Scheduling Agent** (`check_availability` then
+  `book_appointment`).
+- **Escalation** (as `ACC-100789`): "I have no water at `ACC-100789` and want to
+  make a complaint." ->
   **Escalation Agent** (`create_ticket`, then `transfer_to_agent`). The Connect
   transfer queue is inferred from the *reason text*: "no water"/"leak" routes to
   the **Emergency Supply** queue, while "vulnerable"/"medical" routes to the
   **Priority Services** queue.
 
 Watch the **sidebar timeline** to see the routing decision, the tool calls with
-their parameters, and the results flowing back.
+their parameters, and the results flowing back. Ask about a different account
+than the one you're signed in as, and the tool returns `ACCESS_DENIED`.
 
 ---
 
@@ -128,6 +136,7 @@ their parameters, and the results flowing back.
 | "RAG disabled" warning / no policy answers | `STRANDS_KNOWLEDGE_BASE_ID` unset, or the Knowledge Base **Sync** has not completed. |
 | Throttling | Transient Bedrock rate limiting — wait and retry. |
 | No textual answer, but tools ran | Expand the timeline; the agents may have produced only tool activity. |
+| `ACCESS_DENIED` in a tool result | Nobody is signed in, or you asked about a different account. Pick that account under **Signed in as**. |
 
 Use **Reset conversation** in the sidebar to clear history and rebuild the agents
 with the current configuration.

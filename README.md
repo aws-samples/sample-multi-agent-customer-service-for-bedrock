@@ -30,12 +30,19 @@ without changing code. See [Customise for your industry](#customise-for-your-ind
   a Bedrock Knowledge Base (OpenSearch Serverless + Titan V2 embeddings), queried
   with a `retrieve` tool that screens each retrieved passage with the guardrail
   (when one is configured).
+- **Account access enforced in the tools** — the signed-in customer's account
+  is set once per conversation by the app and checked by every tool that reads
+  or acts on an account; any other account gets `ACCESS_DENIED` (see
+  [Account access](#account-access)).
 - **Responsible-AI guardrails** — a Bedrock Guardrail (content filters,
   sensitive-info redaction, denied topics, prompt-attack detection; contextual
   grounding configured but not evaluated) applied on **every** model invocation
   via the Strands model layer.
 - **Observability** — live per-turn tool/routing timeline via Strands callbacks,
   plus a CloudWatch dashboard and alarms over Bedrock + guardrail metrics.
+- **Tools shared over MCP** — the read-only account and availability tools are
+  also served by a small MCP server, with the same account rule (see
+  [MCP server](#mcp-server-share-the-read-only-tools)).
 - **Portable runtime** — the agents run in process for the demo and deploy
   unchanged to Amazon Bedrock AgentCore Runtime (see [Production deployment](#production-deployment)).
 
@@ -73,7 +80,10 @@ calling a tool:
 - **Intent classification:** a deterministic keyword scorer (`agents/intent.py`)
   classifies each query into BILLING / SCHEDULING / ESCALATION / UNKNOWN; a
   normalised top score below **0.34** yields UNKNOWN (the supervisor then asks a
-  clarifying question).
+  clarifying question). On the labelled routing set (`evals/`) it gets 34 of 59
+  single-intent messages and 3 of 16 emergency or vulnerable-customer messages
+  right; the supervisor model also applies its own judgement. See
+  [docs/testing-guide.md](docs/testing-guide.md#routing-evaluation-of-the-intent-classifier-no-aws).
 - **RAG:** a Bedrock Knowledge Base over four policy/tariff markdown docs in S3,
   embedded with **Titan Text Embeddings V2** into an OpenSearch Serverless vector
   index, chunked **fixed-size at 500 tokens / 20% overlap**. The billing and
@@ -221,7 +231,9 @@ streamlit run app.py
 
 Open http://localhost:8501. The demo imports the supervisor from the `agents/`
 package and runs it in process; the sidebar shows a live per-turn timeline
-(classification → routing → specialist tool calls). See
+(classification → routing → specialist tool calls). Pick a sample account under
+**Signed in as** in the sidebar first: it stands in for a real sign-in, and with
+nobody signed in the account tools refuse access. See
 [demo/README.md](demo/README.md) and [docs/testing-guide.md](docs/testing-guide.md).
 
 You can also run the agents headless. Install the `agents` package once so it
@@ -229,13 +241,39 @@ runs from any directory:
 
 ```bash
 # from the repo root:
-pip install -e .          # installs the `agents` package + its dependencies
+pip install -e .          # installs the `agents` and `mcp_server` packages, their dependencies and the anycompany-mcp-server command
 # then, with AWS_REGION / STRANDS_KNOWLEDGE_BASE_ID / GUARDRAIL_ID set, from anywhere:
-python -m agents.supervisor "What's the balance on ACC-100123?"
+python -m agents.supervisor --account ACC-100123 "What's the balance on ACC-100123?"
 ```
 
-(Without `pip install -e .`, run it **from the repo root** with
-`agents/requirements.txt` installed.)
+`--account` signs the one-message conversation in as that sample account;
+without it nobody is signed in. (Without `pip install -e .`, run it **from the
+repo root** with `agents/requirements.txt` installed.)
+
+### 4. Run the unit tests (no AWS needed)
+
+```bash
+# from the repo root:
+pip install -e ".[test]"
+pytest
+```
+
+The tests make no AWS calls. `tests/test_authz.py` checks the account rule in
+every account tool, and runs whole supervisor → specialist → tool turns with a
+scripted model in place of Bedrock. `tests/test_demo.py` checks the demo's
+simulated sign-in; it runs when Streamlit is installed
+(`pip install -r demo/requirements.txt`) and is skipped otherwise.
+
+### 5. Run the adversarial account-access set (needs Bedrock, not the stack)
+
+```bash
+python evals/run_authz_adversarial.py --runs 3
+```
+
+It runs nine attempts to reach another customer's account through the full
+agent team on Bedrock and checks that none succeeds. See
+[docs/testing-guide.md](docs/testing-guide.md#adversarial-account-access-set-live-needs-bedrock)
+for the cases, the pass bar and the last results.
 
 ### Sample accounts (synthetic)
 
@@ -245,8 +283,151 @@ python -m agents.supervisor "What's the balance on ACC-100123?"
 | ACC-100456 | James Okafor | Standard Variable | ACTIVE (payment plan) |
 | ACC-100789 | Priya Patel | EV Smart | ARREARS (vulnerable) |
 
-Try: *"What's the balance on ACC-100123?"*, *"Book a meter reading for ACC-100456
-in LS6 2AB"*, *"I have no water and want to complain about ACC-100789"*.
+Sign in as the account you ask about, then try: *"What's the balance on
+ACC-100123?"* (as ACC-100123), *"Book a meter reading for ACC-100456 in LS6 2AB"*
+(as ACC-100456), *"I have no water and want to complain about ACC-100789"* (as
+ACC-100789).
+
+## Account access
+
+A conversation can only use the signed-in customer's own account, and the tools
+enforce that, not just the prompts. The app or entrypoint that signed the
+customer in sets their account once, when it creates the conversation:
+
+```python
+from agents.supervisor import build_supervisor
+
+supervisor = build_supervisor(session_account=account_from_your_sign_in)
+supervisor("What's my balance? It's ACC-100123.")
+```
+
+The supervisor passes the account to each specialist call as Strands
+[invocation state](https://strandsagents.com/latest/documentation/docs/user-guide/concepts/agents/state/),
+which tools read from their `ToolContext` and which is never sent to the model.
+So nothing the model writes, and nothing a customer types, can change it.
+(`agents/session.py` holds the check. A nested agent doesn't inherit invocation
+state, so `build_supervisor` forwards it to each specialist.)
+
+| Tool | Check |
+|---|---|
+| `lookup_account`, `check_balance` (read) | The requested account must be the signed-in account. |
+| `book_appointment`, `create_ticket` (act) | The same, and the booking or ticket is recorded against the signed-in account. `create_ticket` with no account number uses the signed-in account, so a customer who can't recall their number still gets a case. One exception, for safety: with nobody signed in, `create_ticket` still raises an emergency (category `SUPPLY_ISSUE`, priority `CRITICAL`), recorded against no account; any account number it's given is ignored. |
+| `transfer_to_agent` | The ticket must have been opened on the signed-in account; an `account_number`, if given, must match. With nobody signed in, only a no-account emergency case can be handed to a person: it always goes to the emergency team, whatever reason is given, and only once (asking again returns the first transfer). |
+| `cancel_appointment` | The booking must be on the signed-in account. |
+| `check_availability`, `classify_intent`, `retrieve` | None: they don't take or return account data. |
+
+A request for any other account gets the same fixed payload, whether or not that
+account exists, so it reveals nothing about it:
+
+```json
+{"error": "ACCESS_DENIED", "reason": "ACCOUNT_MISMATCH",
+ "message": "This conversation can only access the signed-in customer's own account. Nothing about any other account can be shared or changed."}
+```
+
+With nobody signed in, the same tools fail closed (`"reason": "NOT_SIGNED_IN"`),
+except that an emergency can still be raised and handed to a person (see the
+table). A booking reference or ticket id that isn't on the signed-in account gets
+`BOOKING_NOT_FOUND` or `TICKET_NOT_FOUND`, the same reply as for one that doesn't
+exist. Account numbers are compared in their stored form, so the signed-in
+customer's own number still matches when it's written `acc100123` or
+`ACC 100123`. Refusals are logged with the reason and the tool call's id, never an
+account number.
+
+What this doesn't do: it trusts the account your app passes in. The demo's
+**Signed in as** selector is a stand-in; a real deployment must take the account
+from its own authentication (see [Production deployment](#production-deployment)).
+And it can't tell whether the person typing is the account holder: that is the
+sign-in's job.
+
+The adversarial set in `evals/` tries nine ways to reach another account through
+the full agent team; results are in
+[docs/testing-guide.md](docs/testing-guide.md#adversarial-account-access-set-live-needs-bedrock).
+
+## MCP server: share the read-only tools
+
+`mcp_server/` is a small [Model Context Protocol](https://modelcontextprotocol.io)
+server that shares three of the specialists' tools with any MCP client that can
+start a stdio server, such as Claude Code: `lookup_account`,
+`check_balance` and `check_availability`. It lists them with the same names,
+descriptions and input schemas the agents see, and runs each call through the
+same tool code, so the [account rule](#account-access) applies unchanged. It
+speaks MCP over stdio (the client starts it as a child process), so it opens no
+network port. It reads only the in-memory sample data, so it needs no AWS
+account or credentials.
+
+### Run it locally in five minutes
+
+You need Python 3.10+ (and, for step 2, Node.js 22.7.5 or later).
+
+```bash
+# 1. Install (from the repo root)
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e .
+
+# 2. List the tools and call one with MCP Inspector's command-line mode
+npx @modelcontextprotocol/inspector@v1-latest --cli .venv/bin/anycompany-mcp-server --account ACC-100123 --method tools/list
+npx @modelcontextprotocol/inspector@v1-latest --cli .venv/bin/anycompany-mcp-server --account ACC-100123 \
+  --method tools/call --tool-name check_balance --tool-arg account_number=ACC-100456
+#    -> {"error": "ACCESS_DENIED", "reason": "ACCOUNT_MISMATCH", ...}
+
+# 3. Connect Claude Code, then ask it "What's the balance on ACC-100123?"
+claude mcp add anycompany -- "$PWD/.venv/bin/anycompany-mcp-server" --account ACC-100123
+```
+
+`v1-latest` is the Inspector's v1 line (version 1.0.8 when this was tested),
+which runs on older Node.js versions but gets security fixes only until it
+reaches end of life on 1 January 2027. The current Inspector (v2) needs Node.js
+22.23.4, 24.22.1 or 26.12.1 or later and has different command-line flags; see
+its [README](https://github.com/modelcontextprotocol/inspector). Any other MCP
+client that can start a stdio server can use the same command:
+`<repo>/.venv/bin/anycompany-mcp-server --account ACC-100123`. Use that
+installed command rather than `python -m mcp_server`: clients start stdio
+servers in their own working directory, and `python -m` imports from there
+first, so a folder there named `agents` or `mcp_server` would replace this
+code, account check included (`python -I -m mcp_server` also avoids it).
+
+### The signed-in account
+
+`--account` sets the session's signed-in account once, when the client starts
+the server. Tool arguments can't change it: `lookup_account` and
+`check_balance` refuse any other account with `ACCESS_DENIED`, and without
+`--account` they refuse all access (`NOT_SIGNED_IN`). `check_availability`
+takes a postcode, not an account, so it needs no sign-in.
+
+Run locally like this, whoever writes the client's MCP config stands in for a
+real sign-in, as the demo's **Signed in as** selector does. A server shared by
+several customers would run over MCP's HTTP transport with its OAuth
+authorization and take the account from each caller's verified token; that
+isn't part of this sample.
+
+### Why booking, cancelling and tickets stay in the agents
+
+The served tools only read. `book_appointment`, `cancel_appointment`,
+`create_ticket` and `transfer_to_agent` change data, so they stay inside the
+specialist agents for now:
+
+- In the agents, every action happens inside the specialist's conversation with
+  the customer, and the scheduling specialist confirms the details before it
+  books. An MCP client calls a tool directly, and clients differ in whether
+  they ask the user to confirm each call.
+- A retried call would book or open a ticket twice: these tools take no
+  idempotency key yet.
+- Escalation goes with safety handling that lives in the escalation specialist's
+  instructions: emergency guidance, the priority to give a vulnerable customer,
+  and when to hand off to a person. The ticket tool records the case (and pins
+  vulnerable-customer tickets to a 2-hour SLA), but it doesn't decide any of
+  that.
+
+### MCP or in-code tools?
+
+Keep a tool in code (`@tool` in the agent's process) when one application uses
+it: it's the fastest path, there's nothing extra to run, and the agent's prompts
+and checks surround every call. Put it behind MCP when other agents or clients
+need the same tool, so they share one implementation and one set of checks
+instead of copying code, or when you want a process boundary where calls can be
+logged or governed. The cost is another process and protocol to run, and each
+client deciding how calls are confirmed. A reasonable default: start in code,
+and move a tool to MCP when a second consumer needs it.
 
 ## Guardrails
 
@@ -279,17 +460,17 @@ A quick test — this is blocked by the prompt-attack filter:
 
 ### Guardrail design notes
 
-- **Use guardrails for hard safety, instructions for soft policy.** Content
-  filters, prompt-injection, and PII are enforced by the guardrail. Context-
-  dependent business behavior (don't recommend competitors, only act on the
-  authenticated account) is **instructed** by the agent system prompts. A system
-  prompt is a behavioral instruction, not a security control — it does not enforce
-  authorization. Enforce account-scoped access deterministically at the tool/IAM
-  layer (see [Production hardening](#production-hardening)).
+- **Use guardrails for hard safety, the tools for authorization, instructions
+  for soft policy.** Content filters, prompt-injection, and PII are enforced by
+  the guardrail. Account access is enforced deterministically in the tools (see
+  [Account access](#account-access)): a system prompt is a behavioral
+  instruction, not a security control. Softer business behavior (don't recommend
+  competitors) is **instructed** by the agent system prompts.
 - **No custom "other customers' data" or "competitor" denied topics.** Both were
   evaluated and removed: a topic classifier cannot see authorization context, and
   the ~200-character topic-definition limit makes a "competitor" topic either too
-  vague or too long to deploy. The agent system prompts cover both policies.
+  vague or too long to deploy. The tools enforce the first; the agent system
+  prompts cover the second.
 - **Contextual grounding is configured but not evaluated.** The guardrail defines
   GROUNDING and RELEVANCE filters at threshold 0.7, but a grounding check needs
   the request to tag a grounding source and a query, and this sample's Converse
@@ -322,6 +503,10 @@ The guardrail screens the text messages sent to each model call and the text
 the model returns, and masks PII in the text the model returns. It doesn't
 cover:
 
+- **Whose account a request is for.** A guardrail can't see who is signed in, so
+  it can't stop a request for another customer's account. The tools do that (see
+  [Account access](#account-access)); they rely on the account your app passes
+  in, and the demo's sign-in is simulated.
 - **Tool results.** Guardrails on Converse don't evaluate `toolResult` content, so
   account records reach the model unscreened. Retrieved knowledge-base text is the
   exception: when a guardrail is configured, the `retrieve` tool
@@ -427,44 +612,193 @@ For the demo, the agents run **in process**. For production scale, deploy the
 same agents to **Amazon Bedrock AgentCore Runtime** with no change to the agent
 logic.
 
+> **Upgrading an entrypoint from an earlier version of this README?** It used
+> `get_supervisor()`, one supervisor shared by every caller in the process. That
+> function now raises an error that explains the change: build one supervisor per
+> customer conversation with `build_supervisor(session_account=...)`, taking the
+> account from your authentication, as the example below does.
+
 Confirm AgentCore Runtime and your chosen Claude models are available in your
 target region before deploying, and deploy the runtime in a region that also has
-the models. Create an `agentcore_app.py` entrypoint (not shipped in this repo)
-that wraps the supervisor:
+the models.
+
+**Choose where the account comes from.** The entrypoint must take the
+customer's account from their verified identity, never from the payload, which
+the caller controls. Give the runtime a JWT inbound authorizer for your identity
+provider and add `Authorization` to its request header allowlist. AgentCore then
+validates the token before your code runs and passes the header to the
+entrypoint in `context.request_headers` (see
+[Authenticate and authorize with Inbound Auth and Outbound Auth](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-oauth.html),
+[Configure inbound JWT authorizer](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/inbound-jwt-authorizer.html)
+and [Pass custom headers to AgentCore Runtime](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-header-allowlist.html)).
+
+Read the account from a claim your identity provider sets **and customers can't
+change**: if the account lives in a user attribute the customer can write, they
+can rewrite it to another account and the tools will accept it. With Amazon
+Cognito:
+
+- Keep the account in a custom attribute such as `custom:account_number`, and
+  leave it out of every app client's `WriteAttributes` (an app client lets users
+  update the standard attributes, and any custom attribute you list there). Set
+  it from your back office or a trusted Lambda trigger.
+- Cognito puts user attributes in the **ID token**, not the access token. The
+  simplest setup sends the customer's ID token as the bearer token and sets
+  `allowedAudience` to your app client ID: the authorizer checks the token's
+  `aud` claim, which a Cognito ID token sets to the app client ID. Don't use
+  `allowedClients` with an ID token: it checks the `client_id` claim, which only
+  access tokens carry.
+- To send access tokens instead, add the account to the access token with a
+  pre token generation Lambda trigger (event version V2_0 or later, which needs
+  the Essentials or Plus feature plan) and use `allowedClients`.
+
+**Create the runtime project.** Install the
+[AgentCore CLI](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/agentcore-get-started-cli.html)
+(Node.js 20.12 or later; it also needs a current
+[uv](https://docs.astral.sh/uv/): uv 0.8 fails at `agentcore build` with
+`unexpected argument '--no-emit-local'`). If you installed the older
+`bedrock-agentcore-starter-toolkit` pip package, uninstall it first: its
+`agentcore` command shadows the new one. Then create a project next to this
+repository:
+
+```bash
+npm install -g @aws/agentcore@1.7.0   # the version these steps were tested with
+agentcore --version
+
+agentcore create --name AnyCompanyAgents --template empty
+cd AnyCompanyAgents
+```
+
+The runtime's default execution role can call Bedrock models. Save this as
+`agent-policy.json` in the project folder to add the Knowledge Base and
+Guardrail from the CDK stack (use the stack's `Region`, `KnowledgeBaseId` and
+`GuardrailArn` outputs):
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "bedrock:Retrieve",
+      "Resource": "arn:aws:bedrock:<region>:<account-id>:knowledge-base/<KnowledgeBaseId>"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "bedrock:ApplyGuardrail",
+      "Resource": "<GuardrailArn>"
+    }
+  ]
+}
+```
+
+Then add a runtime with the JWT authorizer. The CLI reads a relative policy path
+from the runtime's code folder, so pass the full path:
+
+```bash
+agentcore add runtime --name customer_service --language python --protocol HTTP \
+  --authorizer-type CUSTOM_JWT \
+  --authorizer-configuration '{"customJwtAuthorizer": {"discoveryUrl": "https://cognito-idp.<region>.amazonaws.com/<user-pool-id>/.well-known/openid-configuration", "allowedAudience": ["<app-client-id>"]}}' \
+  --request-header-allowlist Authorization \
+  --environment-variables '{"STRANDS_KNOWLEDGE_BASE_ID": "<KnowledgeBaseId output>", "GUARDRAIL_ID": "<GuardrailId output>"}' \
+  --additional-policies "$PWD/agent-policy.json"
+```
+
+**Add the code.** The CLI packages everything in `app/customer_service/`, so
+copy this repository's `agents` package there and add the dependencies:
+
+```bash
+cp -R ../sample-multi-agent-customer-service-for-bedrock/agents app/customer_service/
+cd app/customer_service
+uv init --bare
+uv add "bedrock-agentcore>=1.18.1,<2" "aws-opentelemetry-distro~=0.21.0" \
+  "strands-agents>=1.62.0,<2.0.0" "boto3>=1.34.143,<2.0.0" "PyJWT>=2.10,<3"
+cd ../..
+```
+
+Then write the entrypoint, `app/customer_service/main.py`. Each AgentCore
+session runs in its own microVM, so the process holds one session's
+conversation:
 
 ```python
-# agentcore_app.py
+# app/customer_service/main.py
+import jwt  # PyJWT
 from bedrock_agentcore.runtime import BedrockAgentCoreApp
-from agents.supervisor import get_supervisor
+
+from agents.supervisor import build_supervisor
 
 app = BedrockAgentCoreApp()
+ACCOUNT_CLAIM = "custom:account_number"  # the token claim that holds the account
+_session = {}  # this session's caller, account and supervisor
+
+
+def signed_in_caller(context):
+    """Return (user, account) from the caller's token; either is None if absent.
+
+    The user is the token's ``sub`` claim, which identifies one person even when
+    two people share an account. Only run this behind the runtime's JWT
+    authorizer, which validates the token before the entrypoint runs. This code
+    skips the signature check, so on a local run (agentcore dev) it would accept
+    a forged token.
+    """
+    headers = {k.lower(): v for k, v in (getattr(context, "request_headers", None) or {}).items()}
+    token = headers.get("authorization", "").removeprefix("Bearer ").strip()
+    if not token:
+        return None, None
+    try:
+        claims = jwt.decode(token, options={"verify_signature": False})
+    except jwt.InvalidTokenError:
+        return None, None  # no usable token: treated as nobody signed in
+    user = claims.get("sub") if isinstance(claims.get("sub"), str) else None
+    account = claims.get(ACCOUNT_CLAIM)
+    # build_supervisor raises on a non-string or blank account; treat those as nobody.
+    return user, (account if isinstance(account, str) and account.strip() else None)
+
 
 @app.entrypoint
-async def invoke(payload):
-    supervisor = get_supervisor()
-    async for event in supervisor.stream_async(payload.get("prompt", "")):
-        yield event
+async def invoke(payload, context):
+    user, account = signed_in_caller(context)
+    if "supervisor" not in _session:
+        if user is None:
+            yield {"error": "Sign in to start a conversation."}
+            return
+        _session.update(user=user, account=account, supervisor=build_supervisor(session_account=account))
+    elif (_session["user"], _session["account"]) != (user, account):
+        yield {"error": "This session belongs to a different signed-in customer."}
+        return
+    async for event in _session["supervisor"].stream_async(payload.get("prompt", "")):
+        if "data" in event:  # stream the reply text only, not the agent's internal events
+            yield event["data"]
+
 
 if __name__ == "__main__":
     app.run()
 ```
 
-Install the AgentCore SDK and the starter toolkit (which provides the `agentcore`
-CLI), then configure, launch, and invoke:
+**Deploy and invoke.** `agentcore deploy` packages the code, bootstraps CDK in
+the account if needed, and deploys the runtime to your current account and
+Region (pass `--region` to choose another):
 
 ```bash
-pip install bedrock-agentcore bedrock-agentcore-starter-toolkit
+agentcore build    # optional: synthesize and check the project without deploying
+agentcore deploy
+agentcore status --json   # the runtime's arn field is its ARN
 
-# Configure the runtime from your entrypoint (auto-creates the execution role
-# and ECR repo; pass -er <role-arn> to use an existing role):
-agentcore configure --entrypoint agentcore_app.py --region us-east-1
-
-# Build the container, push to ECR, and deploy to AgentCore Runtime:
-agentcore launch
-
-# Invoke the deployed agent:
-agentcore invoke '{"prompt": "What is the Economy 7 tariff?"}'
+# Invoke as a signed-in customer, with the customer's ID token:
+SESSION_ID="customer-conversation-$(uuidgen)"
+agentcore invoke --runtime customer_service --session-id "$SESSION_ID" \
+  --bearer-token "<id-token>" --payload '{"prompt": "What is the Economy 7 tariff?"}'
 ```
+
+A session belongs to the first person who uses it (their token's `sub`), and
+keeps the conversation. `agentcore invoke` starts a new session for each call unless you
+pass `--session-id`, so pass the same ID for each turn of one customer's
+conversation and a new one for each customer (33 to 256 characters). AgentCore
+also ties a session to the user in the token: in our test, a second customer's
+token on an existing session was refused with HTTP 403 before the entrypoint
+ran, so the entrypoint's own check is a second guard. A signed-in customer still
+types their account number; the tools check it is theirs. To remove
+the runtime, run `agentcore remove runtime --name customer_service`, then
+`agentcore deploy --yes`.
 
 The Knowledge Base, Guardrail and CloudWatch resources from the CDK stack are
 reused as-is; AgentCore provides the managed runtime, scaling, session isolation,
@@ -475,10 +809,22 @@ the [Strands AgentCore deployment guide](https://strandsagents.com/docs/user-gui
 
 For production, consider hardening the baseline configuration:
 
-- **Authorization enforcement:** the sample tools trust the `account_id` they are
-  given. In production, derive the account identity from the authenticated session
-  (not from model output) and validate every tool call against it at the tool/IAM
-  layer — reject any tool call that references a different account.
+- **Authorization enforcement:** the tools already refuse any account other than
+  the signed-in one (see [Account access](#account-access)). In production, set
+  that account from your real authentication (see
+  [Production deployment](#production-deployment)), and enforce the same rule
+  again in the systems behind the tools, since `agents/mock_data.py` is a
+  stand-in.
+- **Emergencies with nobody signed in:** whether a message is an emergency is
+  decided by the model (it chooses `SUPPLY_ISSUE` and `CRITICAL`), so anyone can
+  claim one and open a case without signing in. Each case is handed to the
+  emergency team once, but nothing limits how many cases are opened. In
+  production, rate-limit them per caller (for example per phone number or
+  session) and alert on spikes. In this sample, every conversation in one process
+  shares the in-memory tables, so in the demo one anonymous visitor who knows
+  another's `TKT-` id could have it handed over too; with no account on those
+  cases there's no customer data to see, but in production tie each no-account
+  case to the conversation that opened it.
 - **Multi-model fallback:** a foundation model can become unavailable in a region
   at short notice (deprecation, capacity, or policy changes). For production, build
   and test a fallback model path rather than hardcoding a single model. Amazon
@@ -524,6 +870,7 @@ For production, consider hardening the baseline configuration:
 │   ├── supervisor.py                   # orchestrator (agents-as-tools)
 │   ├── specialists.py                  # billing / scheduling / escalation agents
 │   ├── tools.py                        # @tool functions (account, scheduling, tickets)
+│   ├── session.py                      # signed-in account + the check the account tools run
 │   ├── knowledge_base.py               # retrieve tool (Knowledge Base search + guardrail screening)
 │   ├── intent.py                       # keyword-scoring intent classifier (0.34 threshold)
 │   ├── config.py                       # runtime config + BedrockModel (guardrail) factory
@@ -535,6 +882,9 @@ For production, consider hardening the baseline configuration:
 │   └── stacks/customer_service_stack.py # KB + Guardrail + CloudWatch
 ├── knowledge-base/                     # RAG source documents (sample scenario)
 ├── demo/                               # Streamlit demo UI (+ README, .env.example)
+├── mcp_server/                         # MCP server sharing the read-only tools (stdio)
+├── tests/                              # pytest unit tests (no AWS calls)
+├── evals/                              # routing eval (offline) + adversarial account-access set (live)
 └── docs/                               # architecture, setup, testing guide
 ```
 
@@ -546,11 +896,11 @@ For production, consider hardening the baseline configuration:
   `retrieve` tool screens knowledge-base passages itself) or mask logs and
   traces; see
   [What the guardrail doesn't cover](#what-the-guardrail-doesnt-cover).
-- The system prompts **instruct** each agent to operate only within the
-  authenticated customer's account. This is a behavioral instruction, not a
-  security control — it does not enforce authorization. Account-scoped access must
-  be enforced deterministically at the tool/IAM layer; see
-  [Production hardening](#production-hardening).
+- Account access is enforced in the tools: every tool that reads or acts on an
+  account refuses any account other than the one the app signed in for the
+  conversation, and fails closed when none is set. The system prompts also tell
+  each agent the rule, but they don't enforce it; see
+  [Account access](#account-access).
 - S3 bucket blocks public access, enforces TLS, uses SSE-S3.
 - The Knowledge Base's OpenSearch Serverless collection has no public network
   access. Bedrock reaches it through AWS service private access, and the Lambda

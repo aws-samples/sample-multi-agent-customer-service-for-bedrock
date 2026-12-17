@@ -473,9 +473,10 @@ class MultiAgentCustomerServiceStack(Stack):
         and specialist invocation (see ``agents/config.py``). It enforces:
           * Content filters (hate, insults, sexual, violence, misconduct,
             prompt-attack) at HIGH strength.
-          * One denied topic: ``FINANCIAL_ADVICE`` (managed). Competitor and
-            "other customers' data" policies are enforced via agent instructions
-            instead — see the README "Guardrail design notes".
+          * One denied topic: ``FINANCIAL_ADVICE`` (managed). The competitor
+            policy is left to agent instructions, and other customers' data is
+            refused by the agents' account tools (``agents/session.py``) — see
+            the README "Guardrail design notes".
           * Sensitive-information filters that REDACT (ANONYMIZE) sort codes,
             phone numbers, emails and card details. UK postcodes and
             ``ACC-NNNNNN`` account numbers are intentionally NOT filtered (no
@@ -528,8 +529,9 @@ class MultiAgentCustomerServiceStack(Stack):
 
         # --- Denied topics ----------------------------------------------- #
         # FINANCIAL_ADVICE (managed) only. See the README "Guardrail design notes"
-        # for why competitor / other-customer policies are enforced via agent
-        # instructions rather than (probabilistic, ~200-char-limited) denied topics.
+        # for why the competitor policy is left to agent instructions and the
+        # other-customer policy to the account tools, rather than (probabilistic,
+        # ~200-char-limited) denied topics.
         guardrail.add_denied_topic_filter(bedrock.Topic.FINANCIAL_ADVICE)
 
         # --- Sensitive information: REDACT (anonymise) ------------------- #

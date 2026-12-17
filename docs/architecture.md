@@ -119,6 +119,10 @@ flowchart TB
   scorer across BILLING / SCHEDULING / ESCALATION and returns
   `{intent, confidence, recommended_agent, reasoning}`. A normalised top score
   below **0.34** yields UNKNOWN, and the supervisor asks a clarifying question.
+  Measured on the labelled routing set (`evals/routing_set.jsonl`), it routes
+  34 of 59 single-intent messages and 3 of 16 emergency or vulnerable-customer
+  messages correctly (see `docs/testing-guide.md`); the supervisor model weighs
+  it with its own judgement.
 - The supervisor routes by **calling the matching specialist tool** and
   synthesises the specialists' output into one customer-facing reply.
 
@@ -141,15 +145,37 @@ flowchart TB
   from the reason, `connect_contact_id` `CT-` + 8 hex), and `retrieve` (RAG) for
   authoritative redress-scheme contacts (Energy Ombudsman / CCW).
 
-### 3.5 Tools & datastore (`agents/tools.py`, `agents/mock_data.py`)
+### 3.5 Tools & datastore (`agents/tools.py`, `agents/session.py`, `agents/mock_data.py`)
 The `@tool` functions are plain Python (no Lambda packaging) that delegate to the
 deterministic in-memory datastore in `agents/mock_data.py`. Slot ids, booking
 references, ticket ids and transfer ids are derived deterministically so the
 `testing-guide.md` scenarios reproduce the same *shapes* every run.
 `mock_data.py` is the integration seam that the `tools.py` `@tool` functions
 delegate to, so replacing it with real CRM/billing/scheduling clients (and
-enforcing account-scoped authorization there — see the top-level README
+enforcing account-scoped authorization there too — see the top-level README
 "Production hardening") is the single, intended swap point for a production build.
+
+**Account access.** Every tool that reads or acts on an account first checks
+that the conversation has a signed-in account (`agents/session.py`), and fails
+closed if not, with one exception for safety: with nobody signed in,
+`create_ticket` still raises an emergency (`SUPPLY_ISSUE` at `CRITICAL`),
+recorded against no account, and `transfer_to_agent` can hand only such a case to
+a person. Account numbers are compared in their stored form (`ACC-NNNNNN`).
+Then:
+
+- `lookup_account`, `check_balance`, `book_appointment` and `create_ticket`
+  compare the requested account with the signed-in one before reading anything,
+  refuse any other with one fixed `ACCESS_DENIED` payload (the same whether or
+  not that account exists), and use the signed-in account, not the model's
+  argument, for the lookup or action.
+- `cancel_appointment` and `transfer_to_agent` look the booking or ticket up
+  *within* the signed-in account (`mock_data.get_booking` / `get_ticket` take the
+  account), so one on another account and an unknown one both get
+  `BOOKING_NOT_FOUND` / `TICKET_NOT_FOUND`. A real backend should scope the
+  lookup the same way. `transfer_to_agent`'s optional `account_number` must also
+  match, or it gets `ACCESS_DENIED`.
+
+`check_availability` takes a postcode, not an account, so it isn't checked.
 
 ### 3.6 Guardrail (`agents/config.py` + CDK)
 The Bedrock Guardrail is provisioned by the CDK stack and applied on **every**
@@ -161,11 +187,10 @@ carry no tagged grounding source, and guardrails on Converse don't evaluate tool
 results (see the top-level README "What the guardrail doesn't cover"). The
 `retrieve` tool (`agents/knowledge_base.py`) also applies the guardrail itself,
 with `ApplyGuardrail`, to each retrieved passage before the specialist sees it.
-Soft, context-dependent behavior (competitors, other customers' data) is
-**instructed** via the agent system prompts — a behavioral instruction, not
-enforcement. Account-scoped authorization must be
-enforced deterministically at the tool/IAM layer in production (see the top-level
-README "Production hardening").
+Soft, context-dependent behavior (competitors) is **instructed** via the agent
+system prompts — a behavioral instruction, not enforcement. Other customers' data
+is refused by the account tools themselves (§3.5); a guardrail can't see who is
+signed in.
 
 ### 3.7 Knowledge Base + storage (CDK)
 - **S3 bucket** holds the four markdown documents (deployed via
@@ -176,25 +201,40 @@ README "Production hardening").
 - A **sync** (ingestion) is run after deploy to populate the index (console →
   Knowledge Base → data source → **Sync**).
 
-### 3.8 Runtime
+### 3.8 MCP server (`mcp_server/`)
+A small MCP server shares the three read-only tools (`lookup_account`,
+`check_balance`, `check_availability`) with MCP clients over stdio. It lists the
+Strands tools' own names, descriptions and input schemas, marked read-only, and
+runs each call through the same tool code with the signed-in account in the
+invocation state, so the account check and its payloads are the same as in the
+agents. The account is set once per server process (`--account`), by whoever
+starts it; a shared deployment would take it from each caller's verified token
+over MCP's HTTP transport (not built here). Tools that change data stay in the
+specialists (see the README "MCP server").
+
+### 3.9 Runtime
 - **Demo:** `demo/app.py` imports `agents.supervisor.build_supervisor`, runs the
   supervisor in process, and uses a shared Strands **callback handler** to render
-  the per-turn routing/tool timeline.
+  the per-turn routing/tool timeline. Its **Signed in as** selector stands in for
+  a real sign-in and sets the conversation's account.
 - **Production:** the same supervisor deploys to **Amazon Bedrock AgentCore
-  Runtime** via a thin `@app.entrypoint` wrapper (see the README "Production
-  deployment").
+  Runtime** via a thin `@app.entrypoint` wrapper that takes the account from the
+  caller's verified identity (see the README "Production deployment").
 
 ---
 
 ## 4. Request Flow (agents as tools)
 
 1. The customer types a message. The demo calls `supervisor(message)` (or
-   `supervisor.stream_async(message)` for streaming).
+   `supervisor.stream_async(message)` for streaming) on the supervisor it built
+   for this conversation with `build_supervisor(session_account=...)`.
 2. The supervisor calls `classify_intent` to get an explicit intent + confidence
    + reasoning.
 3. The supervisor **calls the matching specialist tool** (e.g.
-   `billing_specialist`). Internally that invokes the specialist `Agent`, which
-   runs its own tool loop (e.g. `check_balance`, or `retrieve` for RAG).
+   `billing_specialist`). Internally that invokes the specialist `Agent` with the
+   signed-in account as Strands invocation state (a nested agent doesn't inherit
+   it), and the specialist runs its own tool loop (e.g. `check_balance`, which
+   checks that account, or `retrieve` for RAG).
 4. The specialist returns its answer to the supervisor as the tool result.
 5. The supervisor synthesises the final customer-facing reply.
 6. The Strands callback handler captures the whole nested timeline (classify →
@@ -250,14 +290,18 @@ back to the specialist as a tool error, not as an empty result.
   `retrieve` tool screens each retrieved passage itself with `ApplyGuardrail`,
   withholding any the guardrail blocks. Account records from the other tools
   aren't screened, and contextual grounding isn't evaluated.
-- **Account scoping is instructed, not enforced.** The system prompts instruct
-  the agents to act only on the authenticated account and not recommend
-  competitors, but a system prompt is a behavioral instruction, not a security
-  control — it does not enforce authorization. The sample tools return data for
-  whatever `account_id` they receive. In production, enforce account-scoped access
-  at the tool/IAM layer: pass the authenticated account identity as trusted
-  context (not as a model-supplied parameter) and reject any tool call that
-  references a different account.
+- **Account scoping is enforced in the tools.** The app or entrypoint sets the
+  signed-in account once per conversation (`build_supervisor(session_account=...)`);
+  it reaches the tools as Strands invocation state, which the model never sees,
+  and every tool that reads or acts on an account refuses any other account with
+  a fixed payload that reveals nothing about it (`ACCESS_DENIED`, or
+  `BOOKING_NOT_FOUND` / `TICKET_NOT_FOUND` for bookings and tickets; §3.5). With
+  no signed-in account they fail closed, except that an emergency case can still
+  be raised (with no account) and handed to a person. The system prompts tell the agents the rule
+  and how to explain a refusal, but don't enforce it. What it relies on: the
+  account the app passes in. The demo's sign-in is simulated; production must set
+  it from real authentication, and the systems behind the tools should enforce
+  the same rule.
 - **Prompt-injection surface.** The agents-as-tools pattern forwards free-text
   customer input into nested specialist agent loops, which is an inherent
   prompt-injection surface. It is mitigated by (a) the specialists' only tools
@@ -287,6 +331,10 @@ back to the specialist as a tool error, not as an empty result.
 - **No customer PII.** The datastore is in-memory and synthetic. A production
   deployment would replace it with an authenticated billing/CRM integration and
   add encryption in transit, KMS CMKs, audit logging and access controls.
+- **MCP server.** `mcp_server/` serves only read-only tools, over stdio (no
+  network port), with the same account check as the agents. Locally, the
+  account comes from the `--account` the client is configured with, which
+  stands in for a real sign-in.
 - **Transport.** All service calls use AWS SigV4 over TLS.
 
 ---

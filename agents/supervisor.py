@@ -10,16 +10,26 @@ This mirrors the original supervisor/router topology, but instead of the
 deprecated Bedrock Agents multi-agent collaboration API, the orchestration is
 plain Python on the Strands Agents SDK — so it runs in process (Streamlit demo)
 and can be deployed to Amazon Bedrock AgentCore Runtime unchanged.
+
+A supervisor serves one customer's conversation. The app or entrypoint that
+signed the customer in passes their account once, to :func:`build_supervisor`;
+every specialist call then carries it as Strands invocation state, which the
+account tools check (:mod:`agents.session`). The model never sees it and can't
+change it.
 """
 
 from __future__ import annotations
 
+import argparse
 import logging
-from typing import Optional
+import sys
+from typing import Optional, Sequence
 
 from strands import Agent, tool
+from strands.tools.executors import SequentialToolExecutor
 
 from agents.config import RuntimeConfig, build_model, load_config
+from agents.session import checked_account, parse_account_option, session_state
 from agents.specialists import (
     _brandize,
     build_billing_agent,
@@ -76,9 +86,11 @@ SUPERVISOR_PROMPT = (
 
 
 def build_supervisor(
-    config: Optional[RuntimeConfig] = None, callback_handler: object = None
+    config: Optional[RuntimeConfig] = None,
+    callback_handler: object = None,
+    session_account: Optional[str] = None,
 ) -> Agent:
-    """Build the supervisor orchestrator agent.
+    """Build the supervisor orchestrator agent for one customer's conversation.
 
     Args:
         config: Optional runtime config. When omitted, it is loaded from the
@@ -87,12 +99,23 @@ def build_supervisor(
             wired into the supervisor **and** every specialist so a single
             collector can observe the full nested tool/routing timeline (used by
             the Streamlit demo). ``None`` (default) suppresses console output.
+        session_account: The account number of the customer your app has signed
+            in, set once for the conversation. The account tools refuse every
+            other account, and with ``None`` (default) they refuse all access.
+            Take it from your authentication, never from the conversation.
+
+    Raises:
+        TypeError, ValueError: ``session_account`` is set but isn't a non-blank
+            string, so it can't quietly mean "nobody signed in".
 
     Returns:
         The supervisor :class:`strands.Agent`, with ``classify_intent`` and the
         three specialist agents wired in as tools.
     """
     config = config or load_config()
+    # Fixed for the life of this supervisor; each specialist call gets its own
+    # copy, because Strands writes its own keys into the dict it is given.
+    signed_in = checked_account(session_account)
 
     # Build the specialist agents once and close over them in the tool wrappers
     # so each supervisor turn reuses the same configured specialists. The shared
@@ -113,7 +136,7 @@ def build_supervisor(
         Returns:
             The billing specialist's answer.
         """
-        return str(billing_agent(query))
+        return str(billing_agent(query, invocation_state=session_state(signed_in)))
 
     @tool
     def scheduling_specialist(query: str) -> str:
@@ -128,7 +151,7 @@ def build_supervisor(
         Returns:
             The scheduling specialist's answer.
         """
-        return str(scheduling_agent(query))
+        return str(scheduling_agent(query, invocation_state=session_state(signed_in)))
 
     @tool
     def escalation_specialist(query: str) -> str:
@@ -143,7 +166,7 @@ def build_supervisor(
         Returns:
             The escalation specialist's answer.
         """
-        return str(escalation_agent(query))
+        return str(escalation_agent(query, invocation_state=session_state(signed_in)))
 
     return Agent(
         model=build_model(config.supervisor_model_id, config, temperature=0.2),
@@ -155,28 +178,61 @@ def build_supervisor(
             escalation_specialist,
         ],
         callback_handler=callback_handler,
+        # One specialist call at a time: each specialist is a single Agent that
+        # refuses a second call while it's busy, so two calls to the same one in
+        # a turn would otherwise fail.
+        tool_executor=SequentialToolExecutor(),
     )
 
 
-_SUPERVISOR: Optional[Agent] = None
-
-
 def get_supervisor() -> Agent:
-    """Return a lazily-built, process-wide supervisor singleton."""
-    global _SUPERVISOR
-    if _SUPERVISOR is None:
-        _SUPERVISOR = build_supervisor()
-    return _SUPERVISOR
+    """Removed: there is no longer one supervisor shared by every caller.
+
+    Build one per customer conversation with
+    ``build_supervisor(session_account=...)``, taking the account from your
+    authentication (see the README "Production deployment").
+
+    Raises:
+        RuntimeError: Always, with that migration note.
+    """
+    raise RuntimeError(
+        "get_supervisor() was removed: a supervisor now serves one customer's conversation. "
+        "Use build_supervisor(session_account=<the signed-in account>) instead; see the README "
+        "'Production deployment'."
+    )
 
 
-def run(query: str) -> str:
-    """Convenience: run a single query through the supervisor and return text."""
-    return str(get_supervisor()(query))
+def run(query: str, session_account: Optional[str] = None) -> str:
+    """Convenience: run a single query in a new conversation and return the text.
+
+    Args:
+        query: The customer's message.
+        session_account: The signed-in account for this conversation, or
+            ``None`` for nobody signed in (the account tools then refuse access).
+    """
+    return str(build_supervisor(session_account=session_account)(query))
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    """Run one customer message through a new supervisor and print the reply."""
+    parser = argparse.ArgumentParser(
+        description="Run one customer message through the supervisor, in a new conversation."
+    )
+    parser.add_argument(
+        "--account",
+        type=parse_account_option,
+        help=(
+            "Sign in as this sample account for the conversation (e.g. ACC-100123). "
+            "Without it, no customer is signed in and the account tools refuse access."
+        ),
+    )
+    parser.add_argument("query", nargs="*", help="The customer's message.")
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO)
+    prompt = " ".join(args.query) or "What's the balance on ACC-100123?"
+    print(run(prompt, session_account=args.account))
+    return 0
 
 
 if __name__ == "__main__":
-    import sys
-
-    logging.basicConfig(level=logging.INFO)
-    prompt = " ".join(sys.argv[1:]) or "What's the balance on ACC-100123?"
-    print(run(prompt))
+    sys.exit(main())
