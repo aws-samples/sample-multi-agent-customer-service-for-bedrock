@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -198,19 +198,24 @@ def _build_reasoning(
     )
 
 
-def classify(query: str) -> Tuple[str, float, str]:
+def classify(query: str, threshold: Optional[float] = None) -> Tuple[str, float, str]:
     """Classify a query into an intent with a normalized confidence score.
 
     Confidence is the winning intent's share of the total score across all
     categories. When the total evidence is zero, or the winning confidence is
-    below :data:`CONFIDENCE_THRESHOLD`, the result is ``UNKNOWN``.
+    below the threshold, the result is ``UNKNOWN``.
 
     Args:
         query: The customer query text.
+        threshold: Minimum confidence to commit to an intent. Defaults to
+            :data:`CONFIDENCE_THRESHOLD`; ``evals/run_routing.py`` passes others
+            to compare thresholds.
 
     Returns:
         A tuple of ``(intent, confidence, reasoning)``.
     """
+    if threshold is None:
+        threshold = CONFIDENCE_THRESHOLD
     scores = _score_text(query)
     matched = _matched_keywords(query)
     total = sum(scores.values())
@@ -226,7 +231,7 @@ def classify(query: str) -> Tuple[str, float, str]:
     top_intent = max(scores, key=lambda name: scores[name])
     confidence = round(scores[top_intent] / total, 4)
 
-    if confidence < CONFIDENCE_THRESHOLD:
+    if confidence < threshold:
         reasoning = _build_reasoning("UNKNOWN", scores, matched)
         return "UNKNOWN", confidence, reasoning
 

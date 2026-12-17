@@ -55,6 +55,17 @@ def _brandize(text: str) -> str:
     )
 
 
+# Shared by every specialist: what to do when an account tool refuses access.
+# The tools enforce the rule (agents.session); this tells the model how to
+# explain it to the customer.
+ACCOUNT_ACCESS_RULE = (
+    "If a tool returns ACCESS_DENIED, tell the customer you can only help with the "
+    "account they are signed in with (or, if the reason is NOT_SIGNED_IN, that they "
+    "need to sign in first). Never retry with a different account number, and say "
+    "nothing about any other account. Treat BOOKING_NOT_FOUND and TICKET_NOT_FOUND "
+    "the same way: the reference isn't on the signed-in account."
+)
+
 BILLING_PROMPT = (
     "# Role\n"
     "You are the AnyCompany Energy Billing Specialist, a careful and empathetic "
@@ -75,7 +86,8 @@ BILLING_PROMPT = (
     "3. Use `check_balance` to retrieve the live balance, due date, last payment "
     "and status before quoting any figures. Never state a balance from memory.\n"
     "4. Quote money in GBP to two decimal places. State whether an amount is "
-    "owed, in credit, or in arrears.\n\n"
+    "owed, in credit, or in arrears.\n"
+    "5. " + ACCOUNT_ACCESS_RULE + "\n\n"
     "# When to use the knowledge base\n"
     "For questions about HOW a policy works (tariff definitions, payment-plan "
     "eligibility, arrears/disconnection process, refund timelines, direct debit "
@@ -133,7 +145,8 @@ SCHEDULING_PROMPT = (
     "5. To cancel, call `cancel_appointment` with the booking_reference. Confirm "
     "the cancellation.\n"
     "6. Never invent slot ids, references, dates or engineer availability. Only "
-    "state what the tools return.\n\n"
+    "state what the tools return.\n"
+    "7. " + ACCOUNT_ACCESS_RULE + "\n\n"
     "# Escalation triggers\n"
     "If the customer describes an emergency (active leak causing damage, no water "
     "supply, gas-like smell), treat it as urgent: gather the postcode, and return "
@@ -180,9 +193,16 @@ ESCALATION_PROMPT = (
     "`transfer_to_agent` with the ticket_id and a clear reason. Relay the "
     "queue/team and the estimated wait, and reassure the customer they will not "
     "have to repeat everything.\n"
-    "5. If you do not have an account number for create_ticket, ask for it; for an "
-    "active emergency, prioritise safety guidance and still raise the case even "
-    "with limited detail.\n\n"
+    "5. If the customer hasn't given an account number, leave account_number "
+    "empty in create_ticket: the tool uses the signed-in account. Never type one "
+    "they didn't give. For an active emergency, prioritise safety guidance and "
+    "raise the case straight away, even with limited detail. If no customer is signed in, only an emergency (no "
+    "water, a major leak, a gas-like smell, danger to life) can be raised: give "
+    "the safety guidance, call `create_ticket` with category SUPPLY_ISSUE and "
+    "priority CRITICAL (it is recorded without an account), then hand it to a "
+    "person with `transfer_to_agent`. For anything else, ask them to sign in "
+    "first.\n"
+    "6. " + ACCOUNT_ACCESS_RULE + "\n\n"
     "# Vulnerability and safety handling\n"
     "Take any mention of health risk, disability, mental health, safeguarding, "
     "age-related need, or being unable to afford essential supply extremely "

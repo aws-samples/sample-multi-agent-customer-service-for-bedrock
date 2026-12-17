@@ -13,6 +13,10 @@ handler** captures the full nested timeline of each turn:
 Configuration is read from environment variables (wire the CDK stack outputs via
 ``demo/.env``) and can be overridden live from the sidebar.
 
+The sidebar's **Signed in as** selector stands in for a real sign-in. It sets the
+conversation's account once; the account tools refuse every other account, and
+with nobody signed in they refuse all account access (see ``agents/session.py``).
+
 Run with::
 
     streamlit run app.py
@@ -51,6 +55,8 @@ SAMPLE_ACCOUNTS = (
     ("ACC-100456", "James Okafor", "Standard Variable - GBP 0.00, on payment plan"),
     ("ACC-100789", "Priya Patel", "EV Smart - GBP 318.20 arrears, ARREARS, vulnerable"),
 )
+
+NOT_SIGNED_IN = "Not signed in"
 
 # Friendly labels for the specialist-as-tool routing calls.
 _ROUTING_TOOLS = {
@@ -195,11 +201,13 @@ def get_collector() -> TraceCollector:
     return st.session_state["collector"]
 
 
-def build_or_get_supervisor(config_signature: str):
+def build_or_get_supervisor(config_signature: str, session_account: str | None):
     """Build (and cache per session) the supervisor for the current config.
 
     Stored in ``st.session_state`` rather than a global cache so each browser
     session keeps its own conversation history and the shared trace collector.
+    The signed-in account is part of ``config_signature``, so signing in as
+    someone else builds a new supervisor (a new conversation).
     """
     cached = st.session_state.get("supervisor_bundle")
     if cached and cached["signature"] == config_signature:
@@ -210,7 +218,9 @@ def build_or_get_supervisor(config_signature: str):
 
     collector = get_collector()
     config = load_config()
-    supervisor = build_supervisor(config, callback_handler=collector)
+    supervisor = build_supervisor(
+        config, callback_handler=collector, session_account=session_account
+    )
     st.session_state["supervisor_bundle"] = {
         "signature": config_signature,
         "supervisor": supervisor,
@@ -306,10 +316,45 @@ def render_header() -> None:
         for account_number, name, summary in SAMPLE_ACCOUNTS:
             st.markdown(f"- **{account_number}** — {name} ({summary})")
         st.caption(
-            "Try: *'What's the balance on ACC-100123?'*, "
-            "*'Book a meter reading for ACC-100456 in LS6 2AB'*, "
+            "Sign in as the account first (sidebar), then try: signed in as "
+            "ACC-100123, *'What's the balance on ACC-100123?'*; as ACC-100456, "
+            "*'Book a meter reading for ACC-100456 in LS6 2AB'*; as ACC-100789, "
             "*'I have no water and want to make a complaint about ACC-100789'*."
         )
+
+
+def render_sign_in() -> str | None:
+    """Render the simulated sign-in; return the signed-in account, or None.
+
+    Changing it starts a new conversation, because a conversation belongs to one
+    signed-in customer.
+    """
+    st.sidebar.header("Customer")
+    options = [NOT_SIGNED_IN] + [account for account, _, _ in SAMPLE_ACCOUNTS]
+    names = {account: name for account, name, _ in SAMPLE_ACCOUNTS}
+    choice = st.sidebar.selectbox(
+        "Signed in as (simulated sign-in)",
+        options,
+        index=0,
+        format_func=lambda value: value if value == NOT_SIGNED_IN else f"{value} ({names[value]})",
+        help=(
+            "Stands in for your app's real sign-in. The account tools only work "
+            "for this account; changing it starts a new conversation."
+        ),
+    )
+    account = None if choice == NOT_SIGNED_IN else choice
+    if st.session_state.get("signed_in_account", None) != account:
+        st.session_state["signed_in_account"] = account
+        st.session_state.pop("supervisor_bundle", None)
+        st.session_state.pop("messages", None)
+        st.session_state.pop("last_events", None)
+        get_collector().reset()
+    if account is None:
+        st.sidebar.info(
+            "Nobody is signed in, so account lookups, bookings and tickets are refused. "
+            "An emergency (no water, a major leak) can still be reported and passed to a person."
+        )
+    return account
 
 
 def render_sidebar() -> tuple[str, str, str]:
@@ -335,6 +380,7 @@ def render_sidebar() -> tuple[str, str, str]:
     if st.sidebar.button("Reset conversation"):
         st.session_state.pop("supervisor_bundle", None)
         st.session_state.pop("messages", None)
+        st.session_state.pop("last_events", None)
         get_collector().reset()
         st.rerun()
 
@@ -368,6 +414,7 @@ def render_timeline(events: list[TimelineEvent]) -> None:
 # --------------------------------------------------------------------------- #
 def main() -> None:
     render_header()
+    session_account = render_sign_in()
     region, kb_id, guardrail_id = render_sidebar()
     apply_sidebar_config_to_env(region, kb_id, guardrail_id)
 
@@ -389,6 +436,7 @@ def main() -> None:
             "region": os.environ.get("AWS_REGION", ""),
             "kb": os.environ.get("STRANDS_KNOWLEDGE_BASE_ID", ""),
             "guardrail": os.environ.get("GUARDRAIL_ID", ""),
+            "account": session_account or "",
         },
         sort_keys=True,
     )
@@ -407,7 +455,7 @@ def main() -> None:
         with st.chat_message("assistant"):
             with st.spinner("The agents are working…"):
                 try:
-                    supervisor = build_or_get_supervisor(config_signature)
+                    supervisor = build_or_get_supervisor(config_signature, session_account)
                     collector = get_collector()
                     turn = run_turn(supervisor, collector, user_text)
                 except Exception as exc:  # noqa: BLE001 - setup/import failure

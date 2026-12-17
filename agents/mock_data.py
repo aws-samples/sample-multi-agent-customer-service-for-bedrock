@@ -20,8 +20,9 @@ from __future__ import annotations
 import hashlib
 import itertools
 import logging
+import threading
 from datetime import date, datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 logger: logging.Logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -132,9 +133,12 @@ BOOKINGS: Dict[str, Dict[str, Any]] = {}
 TICKETS: Dict[str, Dict[str, Any]] = {}
 TRANSFERS: Dict[str, Dict[str, Any]] = {}
 
-# Monotonic counter that guarantees deterministic-yet-unique reference numbers
-# within a single warm container while keeping derivation reproducible.
+# Monotonic counter folded into each id's seed, so repeated identical requests
+# get different ids. The ids are short hashes, so two seeds can still collide;
+# _insert_new draws again until the id is free, and picks and stores it under one
+# lock (tools run on worker threads), so no record is ever overwritten.
 _id_counter = itertools.count(1)
+_TABLES_LOCK = threading.Lock()
 
 
 # ---------------------------------------------------------------------------
@@ -176,6 +180,37 @@ def _next_sequence() -> int:
         A strictly increasing integer for the life of the container.
     """
     return next(_id_counter)
+
+
+def _insert_new(
+    prefix: str,
+    seed: str,
+    table: Dict[str, Any],
+    build: Callable[[str], Dict[str, Any]],
+    existing: Optional[Callable[[], Optional[Dict[str, Any]]]] = None,
+) -> Dict[str, Any]:
+    """Store ``build(new_id)`` under a ``<prefix>-<digits>`` id not yet in ``table``.
+
+    The id is derived from ``seed`` plus the next counter value, redrawn until
+    it is free, and picked and stored under one lock, so an existing record is
+    never replaced. Results stay reproducible for a given sequence of calls.
+    When ``existing`` is given and returns a record (checked under the same
+    lock), nothing is stored and that record is returned instead.
+
+    Returns:
+        The stored record, or the one ``existing`` found.
+    """
+    with _TABLES_LOCK:
+        if existing is not None:
+            found = existing()
+            if found is not None:
+                return found
+        while True:
+            candidate = f"{prefix}-{_stable_digits(f'{seed}|{_next_sequence()}', 6)}"
+            if candidate not in table:
+                record = build(candidate)
+                table[candidate] = record
+                return record
 
 
 def _parse_iso_date(value: Optional[str]) -> date:
@@ -390,9 +425,6 @@ def create_booking(
         ``confirmed_date``, ``confirmed_time_window``, ``appointment_type`` and
         ``status`` (always ``CONFIRMED``).
     """
-    sequence = _next_sequence()
-    seed = f"{account_number}|{slot_id}|{contact_phone}|{sequence}"
-    booking_reference = f"APPT-{_stable_digits(seed, 6)}"
     decoded = _decode_slot(slot_id)
 
     # Prefer an explicitly supplied appointment_type; otherwise use the type
@@ -401,23 +433,44 @@ def create_booking(
     if appt not in VALID_APPOINTMENT_TYPES:
         appt = "ENGINEER_VISIT"
 
-    booking = {
-        "booking_reference": booking_reference,
-        "account_number": (account_number or "").strip().upper(),
-        "slot_id": slot_id,
-        "contact_phone": contact_phone,
-        "confirmed_date": decoded["confirmed_date"],
-        "confirmed_time_window": decoded["confirmed_time_window"],
-        "appointment_type": appt,
-        "status": "CONFIRMED",
-    }
-    BOOKINGS[booking_reference] = booking
+    booking = _insert_new(
+        "APPT",
+        f"{account_number}|{slot_id}|{contact_phone}",
+        BOOKINGS,
+        lambda booking_reference: {
+            "booking_reference": booking_reference,
+            "account_number": (account_number or "").strip().upper(),
+            "slot_id": slot_id,
+            "contact_phone": contact_phone,
+            "confirmed_date": decoded["confirmed_date"],
+            "confirmed_time_window": decoded["confirmed_time_window"],
+            "appointment_type": appt,
+            "status": "CONFIRMED",
+        },
+    )
+    booking_reference = booking["booking_reference"]
     # Do not log the account identifier (PII); the booking reference is sufficient.
     logger.info(
         "Created booking %s (slot %s)",
         booking_reference,
         slot_id,
     )
+    return dict(booking)
+
+
+def get_booking(booking_reference: str, account_number: str) -> Optional[Dict[str, Any]]:
+    """Return a copy of a booking on ``account_number``, or ``None``.
+
+    The lookup is scoped to the account, as a real booking system's should be:
+    a booking on another account and an unknown reference both return ``None``.
+
+    Args:
+        booking_reference: The booking reference (e.g. ``APPT-100001``).
+        account_number: The account the booking must belong to.
+    """
+    booking = BOOKINGS.get((booking_reference or "").strip().upper())
+    if booking is None or booking["account_number"] != (account_number or "").strip().upper():
+        return None
     return dict(booking)
 
 
@@ -500,22 +553,24 @@ def open_ticket(
     else:
         sla_hours = SLA_HOURS_BY_PRIORITY[normalized_priority]
 
-    sequence = _next_sequence()
-    seed = f"{account_number}|{normalized_category}|{issue_summary}|{sequence}"
-    ticket_id = f"TKT-{_stable_digits(seed, 6)}"
     created_at = datetime(2026, 6, 18, 9, 0, 0).isoformat() + "Z"
-
-    ticket = {
-        "ticket_id": ticket_id,
-        "account_number": (account_number or "").strip().upper(),
-        "issue_summary": issue_summary,
-        "category": normalized_category,
-        "priority": normalized_priority,
-        "sla_hours": sla_hours,
-        "status": "OPEN",
-        "created_at": created_at,
-    }
-    TICKETS[ticket_id] = ticket
+    ticket = _insert_new(
+        "TKT",
+        f"{account_number}|{normalized_category}|{issue_summary}",
+        TICKETS,
+        lambda ticket_id: {
+            "ticket_id": ticket_id,
+            # None for an emergency case raised with nobody signed in.
+            "account_number": (account_number or "").strip().upper() or None,
+            "issue_summary": issue_summary,
+            "category": normalized_category,
+            "priority": normalized_priority,
+            "sla_hours": sla_hours,
+            "status": "OPEN",
+            "created_at": created_at,
+        },
+    )
+    ticket_id = ticket["ticket_id"]
     logger.info(
         "Opened ticket %s (category=%s, priority=%s, sla=%dh)",
         ticket_id,
@@ -523,6 +578,23 @@ def open_ticket(
         normalized_priority,
         sla_hours,
     )
+    return dict(ticket)
+
+
+def get_ticket(ticket_id: str, account_number: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Return a copy of a ticket on ``account_number``, or ``None``.
+
+    The lookup is scoped to the account: a ticket on another account and an
+    unknown id both return ``None``. ``account_number=None`` finds only the
+    emergency cases raised with nobody signed in (which have no account).
+
+    Args:
+        ticket_id: The ticket id (e.g. ``TKT-123456``).
+        account_number: The account the ticket must belong to, or ``None``.
+    """
+    ticket = TICKETS.get((ticket_id or "").strip().upper())
+    if ticket is None or ticket["account_number"] != ((account_number or "").strip().upper() or None):
+        return None
     return dict(ticket)
 
 
@@ -555,6 +627,12 @@ _TRANSFER_ROUTING: List[Dict[str, Any]] = [
     },
 ]
 
+# Where an emergency raised with nobody signed in always goes, whatever the
+# reason text says: the reason is written by the model, so it can't pick the queue.
+EMERGENCY_TRANSFER_ROUTE: Dict[str, Any] = next(
+    route for route in _TRANSFER_ROUTING if route["queue"] == "EmergencySupplyQueue"
+)
+
 # Default queue when no routing keyword matches the reason text.
 _DEFAULT_TRANSFER_ROUTE: Dict[str, Any] = {
     "queue": "GeneralSupportQueue",
@@ -567,54 +645,73 @@ def simulate_transfer(
     ticket_id: str,
     reason: str,
     account_number: Optional[str] = None,
+    route: Optional[Dict[str, Any]] = None,
+    once: bool = False,
 ) -> Dict[str, Any]:
     """Simulate an Amazon Connect warm transfer to a human agent.
 
     The destination queue and team are inferred from keywords in ``reason``,
-    mimicking a contact-flow routing decision. A deterministic
-    ``connect_contact_id`` is derived so the simulated handoff is reproducible.
+    mimicking a contact-flow routing decision, unless ``route`` fixes them. A
+    deterministic ``connect_contact_id`` is derived so the simulated handoff is
+    reproducible.
 
     Args:
         ticket_id: The escalation ticket id associated with this transfer.
         reason: Free-text reason for the transfer (drives queue selection).
         account_number: Optional customer account number for context.
+        route: A fixed destination (an entry like ``EMERGENCY_TRANSFER_ROUTE``)
+            that overrides the keyword routing.
+        once: When true, a ticket that was already transferred isn't
+            transferred again; its first transfer record is returned instead.
 
     Returns:
         A transfer record dictionary with ``transfer_id``, ``ticket_id``,
         ``queue``, ``assigned_team``, ``estimated_wait_minutes``,
         ``connect_contact_id`` and ``status`` (``TRANSFERRED``).
     """
-    reason_lower = (reason or "").lower()
-    route = _DEFAULT_TRANSFER_ROUTE
-    for candidate in _TRANSFER_ROUTING:
-        if any(keyword in reason_lower for keyword in candidate["keywords"]):
-            route = candidate
-            break
+    normalized_ticket = (ticket_id or "").strip().upper()
+    if route is None:
+        reason_lower = (reason or "").lower()
+        route = _DEFAULT_TRANSFER_ROUTE
+        for candidate in _TRANSFER_ROUTING:
+            if any(keyword in reason_lower for keyword in candidate["keywords"]):
+                route = candidate
+                break
 
-    sequence = _next_sequence()
-    seed = f"{ticket_id}|{reason}|{account_number or ''}|{sequence}"
-    transfer_id = f"XFER-{_stable_digits(seed, 6)}"
+    already_transferred = []  # set when first_transfer finds one (under the table lock)
+
+    def first_transfer() -> Optional[Dict[str, Any]]:
+        found = next((t for t in TRANSFERS.values() if t["ticket_id"] == normalized_ticket), None)
+        if found is not None:
+            already_transferred.append(True)
+        return found
+
     # Amazon Connect contact ids are typically UUID-like; we produce a
-    # deterministic 8-char hex token as required by the contract.
-    connect_contact_id = f"CT-{_stable_hex(seed, 8)}"
-
-    transfer = {
-        "transfer_id": transfer_id,
-        "ticket_id": (ticket_id or "").strip().upper(),
-        "account_number": (account_number or "").strip().upper() or None,
-        "reason": reason,
-        "queue": route["queue"],
-        "assigned_team": route["assigned_team"],
-        "estimated_wait_minutes": route["estimated_wait_minutes"],
-        "connect_contact_id": connect_contact_id,
-        "status": "TRANSFERRED",
-    }
-    TRANSFERS[transfer_id] = transfer
+    # deterministic 8-char hex token (from the transfer id) as the contract requires.
+    transfer = _insert_new(
+        "XFER",
+        f"{ticket_id}|{reason}|{account_number or ''}",
+        TRANSFERS,
+        lambda transfer_id: {
+            "transfer_id": transfer_id,
+            "ticket_id": normalized_ticket,
+            "account_number": (account_number or "").strip().upper() or None,
+            "reason": reason,
+            "queue": route["queue"],
+            "assigned_team": route["assigned_team"],
+            "estimated_wait_minutes": route["estimated_wait_minutes"],
+            "connect_contact_id": f"CT-{_stable_hex(transfer_id, 8)}",
+            "status": "TRANSFERRED",
+        },
+        existing=first_transfer if once else None,
+    )
+    transfer_id = transfer["transfer_id"]
     logger.info(
-        "Simulated Connect transfer %s for ticket %s -> %s (queue=%s)",
+        "Simulated Connect transfer %s for ticket %s -> %s (queue=%s)%s",
         transfer_id,
         transfer["ticket_id"],
-        route["assigned_team"],
-        route["queue"],
+        transfer["assigned_team"],
+        transfer["queue"],
+        " (already transferred; returning the first transfer)" if already_transferred else "",
     )
     return dict(transfer)
