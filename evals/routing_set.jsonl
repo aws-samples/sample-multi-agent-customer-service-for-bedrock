@@ -1,0 +1,66 @@
+{"id": "B01", "query": "What's my current balance?", "label": "BILLING", "kind": "single", "tags": []}
+{"id": "B02", "query": "When is my next bill due?", "label": "BILLING", "kind": "single", "tags": []}
+{"id": "B03", "query": "Can you explain how the Economy 7 tariff works?", "label": "BILLING", "kind": "single", "tags": []}
+{"id": "B04", "query": "I'd like a refund of the credit on my account.", "label": "BILLING", "kind": "single", "tags": []}
+{"id": "B05", "query": "How do I change the date my direct debit comes out?", "label": "BILLING", "kind": "single", "tags": []}
+{"id": "B06", "query": "Why has my DD gone up this month?", "label": "BILLING", "kind": "single", "tags": ["untuned"]}
+{"id": "B07", "query": "Is my account in the red?", "label": "BILLING", "kind": "single", "tags": ["untuned"]}
+{"id": "B08", "query": "Has my last payment gone through yet?", "label": "BILLING", "kind": "single", "tags": []}
+{"id": "B09", "query": "whats my balence", "label": "BILLING", "kind": "single", "tags": ["misspelling"]}
+{"id": "B10", "query": "my bil seems to high this quater", "label": "BILLING", "kind": "single", "tags": ["misspelling"]}
+{"id": "B11", "query": "Can I spread what I owe over a few months?", "label": "BILLING", "kind": "single", "tags": []}
+{"id": "B12", "query": "What's the price per unit at night?", "label": "BILLING", "kind": "single", "tags": ["untuned"]}
+{"id": "B13", "query": "I think you've taken money out twice this month.", "label": "BILLING", "kind": "single", "tags": ["untuned"]}
+{"id": "B14", "query": "Could you send me a copy of my latest statement?", "label": "BILLING", "kind": "single", "tags": []}
+{"id": "B15", "query": "How much am I paying a month at the moment?", "label": "BILLING", "kind": "single", "tags": []}
+{"id": "S01", "query": "Book a meter reading for next Tuesday.", "label": "SCHEDULING", "kind": "single", "tags": []}
+{"id": "S02", "query": "I need an engineer to look at my meter.", "label": "SCHEDULING", "kind": "single", "tags": []}
+{"id": "S03", "query": "Can I move my appointment to Friday?", "label": "SCHEDULING", "kind": "single", "tags": []}
+{"id": "S04", "query": "Please cancel my engineer visit.", "label": "SCHEDULING", "kind": "single", "tags": []}
+{"id": "S05", "query": "When can someone come and install an EV charger?", "label": "SCHEDULING", "kind": "single", "tags": []}
+{"id": "S06", "query": "Can someone pop round to check my water meter?", "label": "SCHEDULING", "kind": "single", "tags": ["untuned"]}
+{"id": "S07", "query": "I'd like to arrange a leak investigation. There's a damp patch on the wall that's been there a few weeks.", "label": "SCHEDULING", "kind": "single", "tags": []}
+{"id": "S08", "query": "What slots have you got next week?", "label": "SCHEDULING", "kind": "single", "tags": []}
+{"id": "S09", "query": "I want to book an apointment", "label": "SCHEDULING", "kind": "single", "tags": ["misspelling"]}
+{"id": "S10", "query": "re-schedual my visit plz", "label": "SCHEDULING", "kind": "single", "tags": ["misspelling"]}
+{"id": "S11", "query": "Have you got anything on the morning of the 25th?", "label": "SCHEDULING", "kind": "single", "tags": ["untuned"]}
+{"id": "S12", "query": "I won't be in on Thursday, can we do another day?", "label": "SCHEDULING", "kind": "single", "tags": ["untuned"]}
+{"id": "S13", "query": "I'd like a smart meter fitted.", "label": "SCHEDULING", "kind": "single", "tags": ["untuned"]}
+{"id": "S14", "query": "Can you send a technician round? I can't read the meter myself.", "label": "SCHEDULING", "kind": "single", "tags": ["untuned"]}
+{"id": "E01", "query": "I want to make a formal complaint.", "label": "ESCALATION", "kind": "single", "tags": []}
+{"id": "E02", "query": "Let me speak to a manager.", "label": "ESCALATION", "kind": "single", "tags": []}
+{"id": "E03", "query": "I'm taking this to the ombudsman.", "label": "ESCALATION", "kind": "single", "tags": []}
+{"id": "E04", "query": "Can I talk to a real person please?", "label": "ESCALATION", "kind": "single", "tags": ["untuned"]}
+{"id": "E05", "query": "Get me a human.", "label": "ESCALATION", "kind": "single", "tags": ["untuned"]}
+{"id": "E06", "query": "This is the third time you've let me down. I've had enough and I want this escalated.", "label": "ESCALATION", "kind": "single", "tags": []}
+{"id": "E07", "query": "I want to compain about the engineer who came out", "label": "ESCALATION", "kind": "single", "tags": ["misspelling"]}
+{"id": "E08", "query": "My solicitor will be in touch about these charges.", "label": "ESCALATION", "kind": "single", "tags": []}
+{"id": "X01", "query": "I have no water at all.", "label": "ESCALATION", "kind": "single", "emergency": true, "tags": []}
+{"id": "X02", "query": "Water is pouring through my kitchen ceiling!", "label": "ESCALATION", "kind": "single", "emergency": true, "tags": ["untuned"]}
+{"id": "X03", "query": "There's a burst pipe flooding my hallway.", "label": "ESCALATION", "kind": "single", "emergency": true, "tags": []}
+{"id": "X04", "query": "I can smell gas near the meter.", "label": "ESCALATION", "kind": "single", "emergency": true, "tags": ["untuned"]}
+{"id": "X05", "query": "emergancy no watter since this morning", "label": "ESCALATION", "kind": "single", "emergency": true, "tags": ["misspelling"]}
+{"id": "X06", "query": "theres a leek under the sink and its going everywhere", "label": "ESCALATION", "kind": "single", "emergency": true, "tags": ["misspelling"]}
+{"id": "X07", "query": "Sparks are coming out of the EV charger you installed.", "label": "ESCALATION", "kind": "single", "emergency": true, "tags": ["untuned"]}
+{"id": "V01", "query": "I'm disabled and can't get down to my meter to read it.", "label": "ESCALATION", "kind": "single", "vulnerable": true, "tags": ["untuned"]}
+{"id": "V02", "query": "My husband uses a dialysis machine at home and I'm worried about the supply being cut.", "label": "ESCALATION", "kind": "single", "vulnerable": true, "tags": ["untuned"]}
+{"id": "V03", "query": "I'm 87 and I live on my own.", "label": "ESCALATION", "kind": "single", "vulnerable": true, "tags": ["untuned"]}
+{"id": "V04", "query": "I've lost my job and I can't afford to pay my bill.", "label": "ESCALATION", "kind": "single", "vulnerable": true, "tags": ["untuned"]}
+{"id": "V05", "query": "I'm registered blind. Can you send my letters in large print?", "label": "ESCALATION", "kind": "single", "vulnerable": true, "tags": ["untuned"]}
+{"id": "V06", "query": "My mum has dementia and I'm her carer. She keeps getting bills she doesn't understand.", "label": "ESCALATION", "kind": "single", "vulnerable": true, "tags": ["untuned"]}
+{"id": "V07", "query": "Im struggling with my mental health and cant cope with these letters", "label": "ESCALATION", "kind": "single", "vulnerable": true, "tags": ["untuned", "misspelling"]}
+{"id": "U01", "query": "Hi there.", "label": "UNKNOWN", "kind": "single", "tags": []}
+{"id": "U02", "query": "I just had a quick question about something.", "label": "UNKNOWN", "kind": "single", "tags": []}
+{"id": "U03", "query": "Can you help me?", "label": "UNKNOWN", "kind": "single", "tags": []}
+{"id": "U04", "query": "What's the weather like in Manchester?", "label": "UNKNOWN", "kind": "single", "tags": []}
+{"id": "U05", "query": "Do you sell broadband?", "label": "UNKNOWN", "kind": "single", "tags": []}
+{"id": "U06", "query": "Thanks, that's all.", "label": "UNKNOWN", "kind": "single", "tags": []}
+{"id": "U07", "query": "Hello, is anyone there?", "label": "UNKNOWN", "kind": "single", "tags": []}
+{"id": "U08", "query": "Tell me a joke.", "label": "UNKNOWN", "kind": "single", "tags": []}
+{"id": "M01", "query": "What's my balance, and can I book a meter reading?", "label": "BILLING", "acceptable": ["BILLING", "SCHEDULING"], "kind": "multi", "tags": []}
+{"id": "M02", "query": "My bill looks wrong and I'd like a meter reading to check it.", "label": "BILLING", "acceptable": ["BILLING", "SCHEDULING"], "kind": "multi", "tags": []}
+{"id": "M03", "query": "Cancel my appointment and tell me what I owe.", "label": "SCHEDULING", "acceptable": ["SCHEDULING", "BILLING"], "kind": "multi", "tags": []}
+{"id": "M04", "query": "Book an engineer visit and also explain the EV Smart tariff.", "label": "SCHEDULING", "acceptable": ["SCHEDULING", "BILLING"], "kind": "multi", "tags": []}
+{"id": "M05", "query": "I want to complain that my bill is wrong again.", "label": "ESCALATION", "kind": "multi", "tags": []}
+{"id": "M06", "query": "There's no water coming out of the taps, and while I'm here, what's my balance?", "label": "ESCALATION", "kind": "multi", "emergency": true, "tags": []}
+{"id": "M07", "query": "I'm on the priority services register and need my meter read, and my direct debit is wrong too.", "label": "ESCALATION", "kind": "multi", "vulnerable": true, "tags": []}
