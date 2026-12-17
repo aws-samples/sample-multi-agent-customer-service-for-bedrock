@@ -12,6 +12,7 @@ license = "MIT-0"
 dependencies = [
     "strands-agents>=1.62.0,<2.0.0",  # 1.62 runs Knowledge Base calls off the event loop
     "boto3>=1.34.143,<2.0.0",  # 1.34.143 adds ApplyGuardrail
+    "mcp>=2.1,<3",  # the MCP server (mcp_server/); strands-agents already depends on it
 ]
 
 [project.optional-dependencies]
@@ -21,10 +22,16 @@ test = [
 ]
 
 # Install the multi-agent application with:  pip install -e .
-# This exposes the `agents` package so `python -m agents.supervisor "<query>"`
-# works from any directory (not just the repo root).
+# This exposes the `agents` and `mcp_server` packages, so `python -m agents.supervisor "<query>"`
+# works from any directory, and installs the `anycompany-mcp-server` command.
+# MCP clients should start the server with that command: `python -m` puts the
+# client's working directory first on the import path, so a folder there named
+# `agents/` or `mcp_server/` would be imported instead of this repo's code.
+[project.scripts]
+anycompany-mcp-server = "mcp_server.server:main"
+
 [tool.setuptools]
-packages = ["agents"]
+packages = ["agents", "mcp_server"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
