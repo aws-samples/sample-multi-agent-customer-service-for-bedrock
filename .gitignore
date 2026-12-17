@@ -45,3 +45,7 @@ coverage.xml
 # OS noise
 .DS_Store
 Thumbs.db
+
+# Eval output (--out files hold full model replies and tool transcripts)
+results*.jsonl
+evals/out/
