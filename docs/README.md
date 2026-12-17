@@ -170,10 +170,12 @@ shows a live per-turn timeline (classification → routing → specialist tool c
 Headless (no UI) — install the package once so it runs from any directory:
 ```bash
 pip install -e .          # from the repo root; installs the `agents` package
-python -m agents.supervisor "What's the balance on ACC-100123?"
+python -m agents.supervisor --account ACC-100123 "What's the balance on ACC-100123?"
 ```
-(Without `pip install -e .`, run it **from the repo root** with
-`agents/requirements.txt` installed.)
+`--account` signs the conversation in as that sample account; without it, nobody
+is signed in and the account tools refuse access. In the Streamlit app, pick the
+account under **Signed in as** in the sidebar. (Without `pip install -e .`, run it
+**from the repo root** with `agents/requirements.txt` installed.)
 
 Use the sample accounts (see [testing-guide.md](./testing-guide.md)):
 - **ACC-100123** — Sarah Thompson, Economy 7, balance owed.
